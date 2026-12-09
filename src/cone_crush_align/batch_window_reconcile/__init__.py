@@ -1,0 +1,27 @@
+"""Compatibility alias for batch-window reconciliation (canonical: window_reconcile)."""
+
+from cone_crush_align.window_reconcile.contracts import (
+    AlarmPublishPolicy,
+    PublicationDecision,
+    ReconciliationReport,
+    SegmentIntakeResult,
+    WindowBenchmarkMetrics,
+    WindowServiceError,
+    WindowSettlement,
+)
+from cone_crush_align.window_reconcile.replay import run_window_benchmark, run_window_replay
+from cone_crush_align.window_reconcile.service import WindowReconcileService, decide_alarm_publication
+
+__all__ = [
+    "AlarmPublishPolicy",
+    "PublicationDecision",
+    "ReconciliationReport",
+    "SegmentIntakeResult",
+    "WindowBenchmarkMetrics",
+    "WindowReconcileService",
+    "WindowServiceError",
+    "WindowSettlement",
+    "decide_alarm_publication",
+    "run_window_benchmark",
+    "run_window_replay",
+]

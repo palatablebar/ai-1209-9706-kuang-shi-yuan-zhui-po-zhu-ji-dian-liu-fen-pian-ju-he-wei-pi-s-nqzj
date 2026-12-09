@@ -16,7 +16,11 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 PYTHONPATH=src python3 -m cone_crush_align.cli demo
 PYTHONPATH=src python3 -m cone_crush_align.cli bench --items 1500 --batch-size 50
 PYTHONPATH=src python3 -m cone_crush_align.cli fault-replay
+PYTHONPATH=src python3 -m cone_crush_align.cli window-replay
+PYTHONPATH=src python3 -m cone_crush_align.cli window-bench --items 1000 --segment-size 50
 ```
+
+`window-replay` 完整演示本任务的接续上报链路：分段乱序到达、同段重试与跨段重复不重复入账、掉线重连后补报进入结算、空槽/超窗读数剔除、乱序补齐后分段归并与整窗参数位级一致、系统按覆盖度与风险阈值决定早预警/终结算发布并输出对账结果、回滚后旧窗口分段冻结失效，以及千条读数的耗时/峰值内存预算。
 
 ## HTTP 服务启动
 

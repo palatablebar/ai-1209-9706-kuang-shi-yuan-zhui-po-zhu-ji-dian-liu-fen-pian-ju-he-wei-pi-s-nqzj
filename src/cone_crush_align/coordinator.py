@@ -23,6 +23,8 @@ from cone_crush_align.tramp_iron_gate.service import (
     evaluate_shard_health,
     verify_cross_batch_parity,
 )
+from cone_crush_align.window_reconcile.contracts import WindowServiceError
+from cone_crush_align.window_reconcile.service import WindowReconcileService
 
 
 def load_defaults_config(config_path: str | Path | None = None) -> dict[str, Any]:
@@ -58,6 +60,13 @@ class CrusherPipelineCoordinator:
         self._cfg = load_defaults_config(config_path)
         resolved_db = db_path or os.environ.get("CRUSHER_DB_PATH") or ":memory:"
         self.repo = CrusherWalRepository(db_path=resolved_db, initial_policy=initial_policy_from_config(self._cfg))
+        self.window_service = WindowReconcileService(
+            resolved_db,
+            config=self._cfg,
+            policy_provider=self.repo.get_policy_state,
+            commit_batch_fn=self.repo.commit_batch,
+            is_frozen_fn=self.repo.is_batch_frozen,
+        )
         g = self._cfg.get("gate", {})
         self._gate_thresholds = GateThresholds(
             spike_z_threshold=float(g.get("spike_z_threshold", 3.5)),
@@ -73,17 +82,74 @@ class CrusherPipelineCoordinator:
         )
 
     def close(self) -> None:
+        self.window_service.close()
         self.repo.close()
 
     def get_state(self) -> dict[str, Any]:
         policy = self.repo.get_policy_state()
         audit = self.repo.get_audit_trail(limit=10)
-        return {"policy_state": policy.to_dict(), "frozen_batches": self.repo.list_frozen_batches(), "recent_commit_count": len(audit["commits"])}
+        return {
+            "policy_state": policy.to_dict(),
+            "frozen_batches": self.repo.list_frozen_batches(),
+            "recent_commit_count": len(audit["commits"]),
+            "windows": self.window_service.stats(),
+        }
 
     def get_audit(self, limit: int = 50) -> dict[str, Any]:
         return self.repo.get_audit_trail(limit=limit)
 
+    # ------------------------------------------------- window continuation API
+    def open_report_window(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        try:
+            snapshot = self.window_service.open_window(payload)
+        except WindowServiceError as exc:
+            return exc.http_status, exc.to_dict()
+        return 200, {"status": "WINDOW_OPENED", "window": snapshot["window"]}
+
+    def submit_window_segment(self, payload: Mapping[str, Any], window_id: str | None = None) -> tuple[int, dict[str, Any]]:
+        merged: dict[str, Any] = dict(payload)
+        if window_id and not str(merged.get("window_id") or "").strip():
+            merged["window_id"] = window_id
+        try:
+            result = self.window_service.submit_segment(merged)
+        except WindowServiceError as exc:
+            return exc.http_status, exc.to_dict()
+        return 200, result.to_dict()
+
+    def evaluate_report_window(self, window_id: str) -> tuple[int, dict[str, Any]]:
+        try:
+            decision = self.window_service.evaluate_window(window_id)
+        except WindowServiceError as exc:
+            return exc.http_status, exc.to_dict()
+        return 200, {"window_id": window_id, "publication": decision.to_dict()}
+
+    def settle_report_window(self, window_id: str, payload: Mapping[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+        try:
+            settlement = self.window_service.settle_window(window_id, payload)
+        except WindowServiceError as exc:
+            return exc.http_status, exc.to_dict()
+        return settlement.http_status, settlement.to_dict()
+
+    def get_report_window(self, window_id: str) -> tuple[int, dict[str, Any]]:
+        snapshot = self.window_service.get_window(window_id)
+        if snapshot is None:
+            return 404, {"error": "window_not_found", "message": f"window {window_id} does not exist"}
+        return 200, snapshot
+
+    def list_report_windows(self, limit: int = 50) -> tuple[int, dict[str, Any]]:
+        try:
+            limit_int = max(1, min(500, int(limit)))
+        except (TypeError, ValueError):
+            return 400, {"error": "validation_error", "message": "limit must be an integer"}
+        return 200, {"windows": self.window_service.list_windows(limit=limit_int), "stats": self.window_service.stats()}
+
     def submit_batch(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        # The existing batch entry doubles as the window continuation entry:
+        # a payload carrying window_id is routed to the persistent segment
+        # assembly protocol instead of settling an independent epoch.
+        if isinstance(payload, Mapping) and str(payload.get("window_id") or "").strip():
+            return self.submit_window_segment(payload)
+
         batch_id = str(payload.get("batch_id", "")).strip()
         readings_raw = payload.get("readings")
         if not batch_id or not isinstance(readings_raw, Sequence) or isinstance(readings_raw, (str, bytes)):
@@ -160,15 +226,27 @@ class CrusherPipelineCoordinator:
         retract_ids = payload.get("retract_batch_ids") or ()
         if not isinstance(retract_ids, Sequence) or isinstance(retract_ids, (str, bytes)):
             return 400, {"error": "validation_error", "message": "retract_batch_ids must be a list"}
+        retract_window_ids = payload.get("retract_window_ids") or ()
+        if not isinstance(retract_window_ids, Sequence) or isinstance(retract_window_ids, (str, bytes)):
+            return 400, {"error": "validation_error", "message": "retract_window_ids must be a list"}
+        reason = str(payload.get("reason") or "operator_rollback")
         outcome = self.repo.rollback_policy(
             target_policy_version=str(payload["target_policy_version"]) if payload.get("target_policy_version") is not None else None,
             expected_revision=int(payload["expected_revision"]) if payload.get("expected_revision") is not None else None,
             target_checkpoint_revision=int(payload["target_checkpoint_revision"]) if payload.get("target_checkpoint_revision") is not None else None,
             retract_batch_ids=[str(b) for b in retract_ids],
-            reason=str(payload.get("reason") or "operator_rollback"),
+            reason=reason,
         )
+        frozen_window_ids: list[str] = []
+        if not outcome.conflict:
+            frozen_window_ids = self.window_service.handle_rollback(
+                outcome.frozen_batch_ids,
+                retract_window_ids=[str(w) for w in retract_window_ids],
+                reason=reason,
+            )
         return (409 if outcome.conflict else 200), {
             "status": outcome.status, "committed": outcome.committed, "conflict": outcome.conflict,
             "revision": outcome.revision, "frozen_batch_ids": list(outcome.frozen_batch_ids),
+            "frozen_window_ids": frozen_window_ids,
             "reason": outcome.reason, "policy_state": outcome.policy_state.to_dict(),
         }

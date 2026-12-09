@@ -1,4 +1,4 @@
-.PHONY: test demo bench fault-replay serve
+.PHONY: test demo bench fault-replay window-replay window-bench serve
 
 test:
 	PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
@@ -11,6 +11,12 @@ bench:
 
 fault-replay:
 	PYTHONPATH=src python3 -m cone_crush_align.cli fault-replay
+
+window-replay:
+	PYTHONPATH=src python3 -m cone_crush_align.cli window-replay
+
+window-bench:
+	PYTHONPATH=src python3 -m cone_crush_align.cli window-bench --items 1000 --segment-size 50
 
 serve:
 	PYTHONPATH=src python3 -m cone_crush_align.cli serve --host 0.0.0.0 --port 8000

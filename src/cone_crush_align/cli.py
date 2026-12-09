@@ -12,6 +12,7 @@ from cone_crush_align.crush_parity_cli.service import (
     verify_five_way_parity,
 )
 from cone_crush_align.http_api import make_http_server
+from cone_crush_align.window_reconcile import run_window_benchmark, run_window_replay
 
 
 def run_demo(db_path: str = ":memory:") -> dict[str, object]:
@@ -56,6 +57,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("fault-replay", aliases=["fuzz"], help="Replay numerical and policy fault scenarios")
 
+    window_replay_p = sub.add_parser(
+        "window-replay", aliases=["window-fuzz"],
+        help="Replay batch continuation: out-of-order backfill, retry idempotency, exclusions, early/final publish, rollback",
+    )
+    window_replay_p.add_argument("--no-perf", action="store_true", help="Skip the 1000-reading performance block")
+
+    window_bench_p = sub.add_parser("window-bench", help="Benchmark the window continuation flow at N readings vs the existing baseline")
+    window_bench_p.add_argument("--items", type=int, default=1000, help="Total telemetry items (default 1000)")
+    window_bench_p.add_argument("--segment-size", type=int, default=50, help="Continuation segment size")
+    window_bench_p.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
+
     serve_p = sub.add_parser("serve", help="Start HTTP API server")
     serve_p.add_argument("--host", default="0.0.0.0", help="Bind host")
     serve_p.add_argument("--port", type=int, default=8000, help="Bind port")
@@ -85,6 +97,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         outcome = run_fault_replay()
         print(json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2))
         return 0 if outcome.all_passed else 1
+
+    if args.command in {"window-replay", "window-fuzz"}:
+        outcome = run_window_replay(include_perf=not args.no_perf)
+        print(json.dumps(outcome, ensure_ascii=False, indent=2))
+        return 0 if outcome.get("all_passed") else 1
+
+    if args.command == "window-bench":
+        metrics = run_window_benchmark(items=args.items, segment_size=args.segment_size, seed=args.seed)
+        print(json.dumps(metrics.to_dict(), ensure_ascii=False, indent=2))
+        return 0 if metrics.budget_ok and metrics.linear_budget_ok else 1
 
     if args.command == "serve":
         server, coord = make_http_server(host=args.host, port=args.port, db_path=args.db)

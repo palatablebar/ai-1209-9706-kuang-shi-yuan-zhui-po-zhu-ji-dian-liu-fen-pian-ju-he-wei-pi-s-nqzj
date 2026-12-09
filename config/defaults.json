@@ -36,5 +36,15 @@
     "parity_tol": 1e-9,
     "quarantine_parity_tol": 1e-5,
     "overload_alarm_threshold": 0.72
+  },
+  "window_publish": {
+    "final_alarm_threshold": 0.72,
+    "early_immediate_threshold": 0.8,
+    "early_min_coverage": 0.25,
+    "early_min_active_samples": 6,
+    "reconcile_tol": 1e-9,
+    "reconcile_quarantine_tol": 1e-5,
+    "auto_publish_early": true,
+    "settle_batch_prefix": "window:"
   }
 }
